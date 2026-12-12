@@ -331,26 +331,33 @@ fn drop_emits_release_for_active_listener() {
 
 #[test]
 fn listener_forwards_activation_events_and_stops_callback_processing() {
-    let (mut handle, mut events) = start_listener_with(combo(), ActivationMode::Push, |callback| {
-        for event_type in [
-            EventType::KeyPress(Key::ControlLeft),
-            EventType::KeyPress(Key::Space),
-            EventType::KeyRelease(Key::Space),
-        ] {
-            callback(Event {
-                time: std::time::SystemTime::now(),
-                name: None,
-                event_type,
-            });
-        }
+    enable_test_logging();
+    let (callback_tx, callback_rx) = std::sync::mpsc::channel();
+    let (mut handle, mut events) = start_listener_with(combo(), ActivationMode::Push, move |callback| {
+        callback_tx.send(callback).expect("test receives the callback");
     })
     .expect("test listener should start");
-
     assert!(handle.join_test_listener().expect("test thread").is_ok());
+    let callback = callback_rx.recv().expect("listener hands over its callback");
+    let send = |event_type| {
+        callback(Event {
+            time: std::time::SystemTime::now(),
+            name: None,
+            event_type,
+        });
+    };
+
+    send(EventType::KeyPress(Key::ControlLeft));
+    send(EventType::KeyPress(Key::Space));
+    send(EventType::KeyRelease(Key::Space));
     assert_eq!(events.try_recv(), Ok(HotkeyEvent::Pressed));
     assert_eq!(events.try_recv(), Ok(HotkeyEvent::Released));
 
     handle.stop();
+    send(EventType::KeyRelease(Key::ControlLeft));
+    send(EventType::KeyPress(Key::ControlLeft));
+    send(EventType::KeyPress(Key::Space));
+    assert!(events.try_recv().is_err(), "a stopped listener emits nothing");
     assert!(matches!(
         start_listener_with(combo(), ActivationMode::Push, |_| {}),
         Err(crate::error::Error::HotkeyListenerAlreadyStarted)

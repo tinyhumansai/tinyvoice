@@ -660,3 +660,163 @@ fn aac_frames(adts: &[u8]) -> Result<Vec<&[u8]>> {
     }
     Ok(frames)
 }
+
+fn codec_message<T>(result: Result<T>) -> Option<String> {
+    match result {
+        Err(Error::AudioCodec(message)) => Some(message),
+        _ => None,
+    }
+}
+
+/// An `esds` atom whose descriptors hold `descriptors`, sized to fit them.
+fn esds_atom(descriptors: &[u8]) -> Vec<u8> {
+    let size = u32::try_from(12 + descriptors.len()).unwrap_or(u32::MAX);
+    let mut atom = size.to_be_bytes().to_vec();
+    atom.extend_from_slice(b"esds");
+    atom.extend_from_slice(&[0, 0, 0, 0]);
+    atom.extend_from_slice(descriptors);
+    atom
+}
+
+fn sized(kind: &[u8; 4]) -> Vec<u8> {
+    let mut atom = 8u32.to_be_bytes().to_vec();
+    atom.extend_from_slice(kind);
+    atom
+}
+
+/// Muxer output reduced to the atoms `repair_m4a` reads, in muxer order.
+fn repairable_m4a(track_headers: &[u8]) -> Vec<u8> {
+    let mut bytes = sized(b"moov");
+    bytes.extend(sized(b"trak"));
+    bytes.extend(esds_atom(&[0x06, 0x00, 0x00]));
+    bytes.extend_from_slice(track_headers);
+    bytes.extend(sized(b"mdia"));
+    bytes
+}
+
+#[test]
+fn m4a_repair_rejects_each_malformed_decoder_configuration() {
+    assert_eq!(
+        codec_message(repair_m4a(b"esds".to_vec(), 1)).as_deref(),
+        Some("invalid M4A AAC decoder configuration")
+    );
+    let mut oversized = esds_atom(&[0x06, 0x00, 0x00]);
+    oversized[..4].copy_from_slice(&u32::MAX.to_be_bytes());
+    assert_eq!(
+        codec_message(repair_m4a(oversized, 1)).as_deref(),
+        Some("truncated M4A AAC descriptors")
+    );
+    assert_eq!(
+        codec_message(repair_m4a(esds_atom(&[0x05, 0x00, 0x00]), 1)).as_deref(),
+        Some("M4A AAC decoder configuration has no SLConfig descriptor")
+    );
+}
+
+#[test]
+fn m4a_repair_rejects_missing_or_misplaced_track_atoms() {
+    let mut no_track = esds_atom(&[0x06, 0x00, 0x00]);
+    no_track.extend(sized(b"mdia"));
+    no_track.extend(sized(b"moov"));
+    assert_eq!(
+        codec_message(repair_m4a(no_track, 1)).as_deref(),
+        Some("M4A track atom is missing")
+    );
+
+    let mut track_first = b"trak".to_vec();
+    track_first.extend(esds_atom(&[0x06, 0x00, 0x00]));
+    track_first.extend(sized(b"mdia"));
+    track_first.extend(sized(b"moov"));
+    assert_eq!(
+        codec_message(repair_m4a(track_first, 1)).as_deref(),
+        Some("invalid M4A atom position")
+    );
+
+    let mut full_track = sized(b"moov");
+    full_track.extend_from_slice(&u32::MAX.to_be_bytes());
+    full_track.extend_from_slice(b"trak");
+    full_track.extend(esds_atom(&[0x06, 0x00, 0x00]));
+    full_track.extend(sized(b"mdia"));
+    assert_eq!(
+        codec_message(repair_m4a(full_track, 1)).as_deref(),
+        Some("M4A atom is too large")
+    );
+}
+
+#[test]
+fn m4a_repair_rejects_missing_or_truncated_duration_headers() {
+    assert_eq!(
+        codec_message(repair_m4a(repairable_m4a(&[]), 1)).as_deref(),
+        Some("M4A track header is missing")
+    );
+    assert_eq!(
+        codec_message(repair_m4a(repairable_m4a(b"tkhd"), 1)).as_deref(),
+        Some("truncated M4A track header")
+    );
+
+    let mut track_header = b"tkhd".to_vec();
+    track_header.extend_from_slice(&[0; 24]);
+    assert_eq!(
+        codec_message(repair_m4a(repairable_m4a(&track_header), 1)).as_deref(),
+        Some("M4A movie header is missing")
+    );
+    track_header.extend_from_slice(b"mvhd");
+    assert_eq!(
+        codec_message(repair_m4a(repairable_m4a(&track_header), 1)).as_deref(),
+        Some("truncated M4A movie header")
+    );
+}
+
+#[test]
+fn big_endian_reads_reject_truncated_and_overflowing_offsets() {
+    assert_eq!(
+        codec_message(read_be_u32(&[1, 2], 0)).as_deref(),
+        Some("truncated M4A atom")
+    );
+    assert_eq!(
+        codec_message(read_be_u32(&[], usize::MAX)).as_deref(),
+        Some("M4A atom offset overflow")
+    );
+}
+
+#[test]
+fn symphonia_rejects_the_dedicated_amr_codec() -> Result<()> {
+    let wav = audio::f32_mono_to_wav(&[0.2; 960], VOICE_RATE)?;
+    assert_eq!(
+        codec_message(decode_symphonia(&wav, AudioCodec::AmrNb, "wav")).as_deref(),
+        Some("AMR-NB uses its dedicated decoder")
+    );
+    Ok(())
+}
+
+#[test]
+#[cfg(feature = "amr-nb")]
+fn amr_nb_encoding_rejects_empty_and_over_duration_audio() {
+    assert_eq!(
+        codec_message(encode_amr_nb(&[])).as_deref(),
+        Some("audio contains no samples")
+    );
+    let over_duration = vec![0.0; (MAX_AMR_NB_FRAMES + 1) * AMR_NB_FRAME_SAMPLES];
+    assert_eq!(
+        codec_message(encode_amr_nb(&over_duration)).as_deref(),
+        Some("AMR-NB audio exceeds the five minute limit")
+    );
+}
+
+#[test]
+#[cfg(feature = "amr-nb")]
+fn amr_nb_decoding_rejects_wideband_empty_and_lost_frame_storage() {
+    assert_eq!(
+        codec_message(decode_amr_nb(b"#!AMR-WB\n")).as_deref(),
+        Some("AMR-WB storage is not supported")
+    );
+    assert_eq!(
+        codec_message(decode_amr_nb(b"#!AMR\n")).as_deref(),
+        Some("AMR-NB file contains no audio frames")
+    );
+    let mut lost = b"#!AMR\n".to_vec();
+    lost.push(14 << 3 | 0x04);
+    assert_eq!(
+        codec_message(decode_amr_nb(&lost)).as_deref(),
+        Some("AMR storage frame does not match AMR-NB")
+    );
+}
