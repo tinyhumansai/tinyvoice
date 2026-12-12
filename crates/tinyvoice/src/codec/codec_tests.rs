@@ -866,3 +866,15 @@ fn m4a_with_corrupt_aac_frames_fails_to_decode() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn m4a_duration_needs_the_decoded_track_in_the_container() -> Result<()> {
+    let m4a = stereo_aac_fixture()?;
+    let mp4 = mp4::Mp4Reader::read_header(Cursor::new(m4a.clone()), m4a.len() as u64)
+        .map_err(codec_error_from)?;
+    assert_eq!(
+        codec_message(m4a_playable_samples(&mp4, u32::MAX, VOICE_RATE, 1)).as_deref(),
+        Some("decoded M4A audio track metadata is missing")
+    );
+    Ok(())
+}
