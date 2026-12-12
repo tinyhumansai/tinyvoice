@@ -359,3 +359,64 @@ async fn live_admission_rejects_changed_expired_and_oversized_inputs_before_conn
 pub(in crate::service::live) async fn close_output_reader(lease: &Lease) {
     lease.reader.lock().await.rx.close();
 }
+
+fn poison<T>(lock: &Mutex<T>) {
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _guard = lock.lock();
+        std::panic::resume_unwind(Box::new("fixture poison"));
+    }));
+}
+
+pub(in crate::service::live) fn poison_phase(lease: &Lease) {
+    poison(&lease.phase);
+}
+
+fn fails_with<T>(result: tinybus::Result<T>, message: &str) -> bool {
+    result
+        .err()
+        .is_some_and(|error| error.to_string().contains(message))
+}
+
+#[tokio::test]
+async fn poisoned_session_state_is_reported_unavailable_without_recovery() -> tinybus::Result<()> {
+    let sessions = Sessions::default();
+    let handle = sessions.reserve()?.handle;
+    let lease = sessions.lease(&handle)?;
+    poison_phase(&lease);
+    assert!(fails_with(
+        ensure_manual_transport(&lease),
+        "live session state is unavailable"
+    ));
+    let send = send_lease(
+        &lease,
+        LiveSendRequest {
+            handle: handle.clone(),
+            command: LiveCommand::Text { text: "hi".into() },
+        },
+    )
+    .await;
+    assert!(fails_with(send, "live session state is unavailable"));
+    poison(&sessions.leases);
+    assert!(fails_with(
+        sessions.lease(&handle),
+        "live session state is unavailable"
+    ));
+    Ok(())
+}
+
+#[tokio::test]
+async fn input_before_the_native_session_starts_is_refused() -> tinybus::Result<()> {
+    let sessions = Sessions::default();
+    let handle = sessions.reserve()?.handle;
+    let lease = sessions.lease(&handle)?;
+    let send = send_lease(
+        &lease,
+        LiveSendRequest {
+            handle,
+            command: LiveCommand::Text { text: "hi".into() },
+        },
+    )
+    .await;
+    assert!(fails_with(send, "live session is not running"));
+    Ok(())
+}

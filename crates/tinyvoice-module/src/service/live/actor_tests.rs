@@ -359,3 +359,49 @@ async fn dropped_output_consumer_stops_native_audio_without_leaving_provider_wor
     );
     Ok(())
 }
+
+#[derive(Debug)]
+struct TranscriptProvider(tinyagents_live::tinyliveagents::Capabilities);
+
+#[async_trait::async_trait]
+impl tinyagents_live::tinyliveagents::LiveProvider for TranscriptProvider {
+    fn id(&self) -> &'static str {
+        "fixture-transcript"
+    }
+    fn capabilities(&self) -> tinyagents_live::tinyliveagents::Capabilities {
+        self.0
+    }
+    async fn connect(
+        &self,
+        _config: tinyagents_live::tinyliveagents::LiveConfig,
+    ) -> tinyagents_live::tinyliveagents::Result<tinyagents_live::tinyliveagents::LiveSession> {
+        let (commands, _commands) = tokio::sync::mpsc::channel(8);
+        let (events, receive) = tokio::sync::mpsc::channel(8);
+        events
+            .send(LiveEvent::OutputTranscript {
+                text: "hello".into(),
+                is_final: true,
+            })
+            .await
+            .map_err(|_| Error::Closed)?;
+        Ok(tinyagents_live::tinyliveagents::LiveSession::from_channels(
+            commands, receive,
+        ))
+    }
+}
+
+#[tokio::test]
+async fn a_poisoned_phase_still_finishes_host_cleanup_after_output_stops() -> anyhow::Result<()> {
+    let (module, _host, port, cleanup) = cleanup_fixture(false).await?;
+    let mut request: LiveStartRequest = serde_json::from_str(include_str!("fixtures/start.json"))?;
+    request.tool_port = port;
+    let mut prepared = super::super::prepare::prepare(&request, &module)?;
+    prepared.provider = Box::new(TranscriptProvider(prepared.provider.capabilities()));
+    let lease = Arc::new(Lease::new());
+    super::super::table::tests::poison_phase(&lease);
+    super::super::table::tests::close_output_reader(&lease).await;
+    run(lease.clone(), request, prepared, module).await;
+    assert_eq!(cleanup.finishes.load(Ordering::SeqCst), 1);
+    assert!(lease.phase.is_poisoned());
+    Ok(())
+}
