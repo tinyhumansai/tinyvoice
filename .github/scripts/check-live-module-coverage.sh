@@ -6,8 +6,17 @@ report="${2:-live-module-coverage.json}"
 manifest="crates/tinyvoice-module/Cargo.toml"
 cargo llvm-cov --locked --manifest-path "$manifest" --all-features --lib --no-report
 # all-features selects static-link; the loader needs the default dynamic build.
-# The uplifted artifact path is stable across cargo build-dir layouts; deps/ is not.
-cargo llvm-cov run --locked --manifest-path "$manifest" --no-report --example verify_module -- crates/tinyvoice-module/target/llvm-cov-target/debug/libtinyvoice_module.so
+# Where cargo puts that cdylib depends on its build-dir layout, so take the
+# paths cargo reports for this build instead of assuming one.
+eval "$(cargo llvm-cov show-env --manifest-path "$manifest" --export-prefix)"
+build_json="$(cargo build --locked --manifest-path "$manifest" --target-dir "${CARGO_LLVM_COV_TARGET_DIR:?}" --example verify_module --message-format=json)"
+module_lib="$(jq -r 'select(.reason == "compiler-artifact" and .target.name == "tinyvoice_module" and (.target.kind | index("cdylib"))) | .filenames[] | select(endswith(".so"))' <<<"$build_json")"
+verify_module="$(jq -r 'select(.reason == "compiler-artifact" and .target.name == "verify_module") | .executable // empty' <<<"$build_json")"
+if [[ -z "$module_lib" || "$module_lib" == *$'\n'* || ! -f "$module_lib" || ! -x "$verify_module" ]]; then
+  echo "could not locate the module cdylib and verify_module example in the cargo build output" >&2
+  exit 1
+fi
+"$verify_module" "$module_lib"
 cargo llvm-cov report --manifest-path "$manifest" --json --output-path "$report"
 require_runtime_coverage() {
   local prefix="$1"

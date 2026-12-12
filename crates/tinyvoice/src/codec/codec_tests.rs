@@ -814,3 +814,37 @@ fn amr_nb_decoding_rejects_wideband_and_empty_storage() {
         Some("AMR-NB file contains no audio frames")
     );
 }
+
+#[test]
+fn ogg_opus_with_more_than_two_channels_is_rejected() -> Result<()> {
+    let head = OpusHead {
+        channel_count: 3,
+        pre_skip: 0,
+        input_sample_rate: VOICE_RATE,
+        output_gain_q8: 0,
+        mapping_family: 1,
+        stream_count: 2,
+        coupled_count: 1,
+        channel_mapping: vec![0, 1, 2],
+    };
+    let bytes = OggOpusWriter::new(Vec::new(), head)
+        .map_err(codec_error_from)?
+        .finish()
+        .map_err(codec_error_from)?;
+    assert_eq!(
+        codec_message(decode_opus(&bytes)).as_deref(),
+        Some("voice Opus supports one or two channels")
+    );
+    Ok(())
+}
+
+#[test]
+fn m4a_with_a_zero_length_edit_has_no_playable_audio() -> Result<()> {
+    let (raw_m4a, _) = stereo_aac_muxed_fixture()?;
+    let silent_edit = repair_m4a(raw_m4a, 0)?;
+    assert_eq!(
+        codec_message(decode_symphonia(&silent_edit, AudioCodec::M4aAac, "m4a")).as_deref(),
+        Some("M4A audio duration is empty")
+    );
+    Ok(())
+}
