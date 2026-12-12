@@ -848,3 +848,21 @@ fn m4a_with_a_zero_length_edit_has_no_playable_audio() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn m4a_with_corrupt_aac_frames_fails_to_decode() -> Result<()> {
+    let mut m4a = stereo_aac_fixture()?;
+    let media_type = find_last(&m4a, b"mdat").ok_or_else(|| codec_error("missing mdat"))?;
+    let media_end = media_type - 4 + read_be_u32(&m4a, media_type - 4)? as usize;
+    // Every frame now opens with a single-channel element whose ICS reserved
+    // bit is set, which no AAC decoder accepts.
+    m4a[media_type + 4..media_end].fill(0x1f);
+    let message = codec_message(decode_symphonia(&m4a, AudioCodec::M4aAac, "m4a"));
+    assert!(
+        message
+            .as_deref()
+            .is_some_and(|message| message.starts_with("audio packet decode failed")),
+        "{message:?}"
+    );
+    Ok(())
+}
