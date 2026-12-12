@@ -6,7 +6,8 @@ report="${2:-live-module-coverage.json}"
 manifest="crates/tinyvoice-module/Cargo.toml"
 cargo llvm-cov --locked --manifest-path "$manifest" --all-features --lib --no-report
 # all-features selects static-link; the loader needs the default dynamic build.
-cargo llvm-cov run --locked --manifest-path "$manifest" --no-report --example verify_module -- crates/tinyvoice-module/target/llvm-cov-target/debug/deps/libtinyvoice_module.so
+# The uplifted artifact path is stable across cargo build-dir layouts; deps/ is not.
+cargo llvm-cov run --locked --manifest-path "$manifest" --no-report --example verify_module -- crates/tinyvoice-module/target/llvm-cov-target/debug/libtinyvoice_module.so
 cargo llvm-cov report --manifest-path "$manifest" --json --output-path "$report"
 require_runtime_coverage() {
   local prefix="$1"

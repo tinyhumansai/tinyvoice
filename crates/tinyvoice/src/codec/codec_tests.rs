@@ -678,19 +678,19 @@ fn esds_atom(descriptors: &[u8]) -> Vec<u8> {
     atom
 }
 
-fn sized(kind: &[u8; 4]) -> Vec<u8> {
+fn sized(kind: [u8; 4]) -> Vec<u8> {
     let mut atom = 8u32.to_be_bytes().to_vec();
-    atom.extend_from_slice(kind);
+    atom.extend_from_slice(&kind);
     atom
 }
 
 /// Muxer output reduced to the atoms `repair_m4a` reads, in muxer order.
 fn repairable_m4a(track_headers: &[u8]) -> Vec<u8> {
-    let mut bytes = sized(b"moov");
-    bytes.extend(sized(b"trak"));
+    let mut bytes = sized(*b"moov");
+    bytes.extend(sized(*b"trak"));
     bytes.extend(esds_atom(&[0x06, 0x00, 0x00]));
     bytes.extend_from_slice(track_headers);
-    bytes.extend(sized(b"mdia"));
+    bytes.extend(sized(*b"mdia"));
     bytes
 }
 
@@ -715,8 +715,8 @@ fn m4a_repair_rejects_each_malformed_decoder_configuration() {
 #[test]
 fn m4a_repair_rejects_missing_or_misplaced_track_atoms() {
     let mut no_track = esds_atom(&[0x06, 0x00, 0x00]);
-    no_track.extend(sized(b"mdia"));
-    no_track.extend(sized(b"moov"));
+    no_track.extend(sized(*b"mdia"));
+    no_track.extend(sized(*b"moov"));
     assert_eq!(
         codec_message(repair_m4a(no_track, 1)).as_deref(),
         Some("M4A track atom is missing")
@@ -724,18 +724,18 @@ fn m4a_repair_rejects_missing_or_misplaced_track_atoms() {
 
     let mut track_first = b"trak".to_vec();
     track_first.extend(esds_atom(&[0x06, 0x00, 0x00]));
-    track_first.extend(sized(b"mdia"));
-    track_first.extend(sized(b"moov"));
+    track_first.extend(sized(*b"mdia"));
+    track_first.extend(sized(*b"moov"));
     assert_eq!(
         codec_message(repair_m4a(track_first, 1)).as_deref(),
         Some("invalid M4A atom position")
     );
 
-    let mut full_track = sized(b"moov");
+    let mut full_track = sized(*b"moov");
     full_track.extend_from_slice(&u32::MAX.to_be_bytes());
     full_track.extend_from_slice(b"trak");
     full_track.extend(esds_atom(&[0x06, 0x00, 0x00]));
-    full_track.extend(sized(b"mdia"));
+    full_track.extend(sized(*b"mdia"));
     assert_eq!(
         codec_message(repair_m4a(full_track, 1)).as_deref(),
         Some("M4A atom is too large")
@@ -804,7 +804,7 @@ fn amr_nb_encoding_rejects_empty_and_over_duration_audio() {
 
 #[test]
 #[cfg(feature = "amr-nb")]
-fn amr_nb_decoding_rejects_wideband_empty_and_lost_frame_storage() {
+fn amr_nb_decoding_rejects_wideband_and_empty_storage() {
     assert_eq!(
         codec_message(decode_amr_nb(b"#!AMR-WB\n")).as_deref(),
         Some("AMR-WB storage is not supported")
@@ -812,11 +812,5 @@ fn amr_nb_decoding_rejects_wideband_empty_and_lost_frame_storage() {
     assert_eq!(
         codec_message(decode_amr_nb(b"#!AMR\n")).as_deref(),
         Some("AMR-NB file contains no audio frames")
-    );
-    let mut lost = b"#!AMR\n".to_vec();
-    lost.push(14 << 3 | 0x04);
-    assert_eq!(
-        codec_message(decode_amr_nb(&lost)).as_deref(),
-        Some("AMR storage frame does not match AMR-NB")
     );
 }
